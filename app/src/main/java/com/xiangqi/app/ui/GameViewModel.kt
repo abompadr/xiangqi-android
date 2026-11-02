@@ -145,6 +145,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 engine.setPosition(XiangqiBoard.START_FEN, s.board.moveHistory)
                 val timeLimitMs = when {
+                    skillLevel < 0   -> 50
                     skillLevel <= 3  -> 200
                     skillLevel <= 7  -> 500
                     skillLevel <= 12 -> 1000

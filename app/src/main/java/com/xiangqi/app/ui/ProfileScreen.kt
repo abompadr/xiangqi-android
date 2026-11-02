@@ -67,12 +67,12 @@ fun GameSetupScreen(
         SetupSection(label = "Difficulty") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 ChipRow(
-                    options = listOf("Beginner" to 0, "Easy" to 5, "Medium" to 10),
+                    options = listOf("Novice" to -1, "Beginner" to 0, "Easy" to 5),
                     selected = skill,
                     onSelect = { skill = it }
                 )
                 ChipRow(
-                    options = listOf("Hard" to 15, "Expert" to 20),
+                    options = listOf("Medium" to 10, "Hard" to 15, "Expert" to 20),
                     selected = skill,
                     onSelect = { skill = it }
                 )
