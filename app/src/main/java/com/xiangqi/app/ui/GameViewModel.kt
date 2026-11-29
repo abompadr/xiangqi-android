@@ -296,13 +296,26 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val pvStr = if (result.pv.isNotBlank()) result.pv else result.move
         return """You are a Xiangqi (Chinese chess) coach. The position before the engine's move is:
 FEN: $fen
-The engine played: ${result.move}
-Best line (principal variation): $pvStr
+The engine played: ${toNaturalUci(result.move)}
+Best line (principal variation): ${pvStr.trim().split(" ").joinToString(" ") { toNaturalUci(it) }}
 Evaluation: $scoreStr
 
 Explain in $depthInstruction why this was the best move.
 Use Xiangqi piece names: Chariot, Cannon, Horse, Elephant, Advisor, General, Soldier.
+Ranks are numbered 1–10 with Red's back rank as 1 and Black's back rank as 10. The river runs between ranks 5 and 6.
 Do not use chess piece names like rook, bishop, or knight."""
+    }
+
+    // Pikafish uses ranks 0–9 with 0 = Black's back rank.
+    // Natural Xiangqi notation uses ranks 1–10 with 1 = Red's back rank.
+    // Translation: natural_rank = 10 - pikafish_rank
+    private fun toNaturalUci(uci: String): String {
+        if (uci.length < 4) return uci
+        val fromFile = uci[0]
+        val fromRank = uci[1].digitToIntOrNull() ?: return uci
+        val toFile   = uci[2]
+        val toRank   = uci[3].digitToIntOrNull() ?: return uci
+        return "${fromFile}${10 - fromRank}${toFile}${10 - toRank}"
     }
 
     fun onAnimationDone() {
