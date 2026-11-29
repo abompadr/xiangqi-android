@@ -4,6 +4,13 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class EngineResult(
+    val move: String,
+    val pv: String,       // full principal variation as space-separated UCI moves
+    val scoreCp: Int?,    // centipawn score from Red's perspective, null if mate score
+    val mateIn: Int?,     // non-null when score is mate
+)
+
 class PikafishEngine(context: Context) {
 
     companion object {
@@ -44,19 +51,35 @@ class PikafishEngine(context: Context) {
         send("position fen $fen$movePart")
     }
 
-    suspend fun getBestMove(timeLimitMs: Int = 2000): String = withContext(Dispatchers.IO) {
+    suspend fun getBestMove(timeLimitMs: Int = 2000): String =
+        getBestMoveResult(timeLimitMs).move
+
+    suspend fun getBestMoveResult(timeLimitMs: Int = 2000): EngineResult = withContext(Dispatchers.IO) {
         send("go movetime $timeLimitMs")
-        var best = ""
+        var bestMove = ""
+        var lastPv = ""
+        var lastScoreCp: Int? = null
+        var lastMateIn: Int? = null
         while (true) {
             val line = nativeReadLine()
             if (line.startsWith("ERROR:")) throw RuntimeException(line)
+            if (line.startsWith("info") && line.contains("pv")) {
+                // Parse score
+                val cpMatch  = Regex("score cp (-?\\d+)").find(line)
+                val mateMatch = Regex("score mate (-?\\d+)").find(line)
+                lastScoreCp = cpMatch?.groupValues?.get(1)?.toIntOrNull()
+                lastMateIn  = mateMatch?.groupValues?.get(1)?.toIntOrNull()
+                // Parse pv
+                val pvIdx = line.indexOf(" pv ")
+                if (pvIdx >= 0) lastPv = line.substring(pvIdx + 4).trim()
+            }
             if (line.startsWith("bestmove")) {
                 val parts = line.split(" ")
-                best = if (parts.size >= 2) parts[1] else ""
+                bestMove = if (parts.size >= 2) parts[1] else ""
                 break
             }
         }
-        best
+        EngineResult(move = bestMove, pv = lastPv, scoreCp = lastScoreCp, mateIn = lastMateIn)
     }
 
     fun stop() {

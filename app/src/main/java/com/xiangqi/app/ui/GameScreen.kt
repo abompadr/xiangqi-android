@@ -1,13 +1,16 @@
 package com.xiangqi.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,6 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -23,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xiangqi.app.data.Profile
+import com.xiangqi.app.engine.ClaudeClient
 import com.xiangqi.app.engine.Piece
 import com.xiangqi.app.engine.XiangqiBoard
 import com.xiangqi.app.engine.XqSquare
@@ -74,8 +80,11 @@ fun GameScreen(
 ) {
     val state by vm.state.collectAsState()
     var showRules by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var copyConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(profile) { vm.startGame(profile) }
+    LaunchedEffect(state.lastEngineResult) { copyConfirm = false }
 
     Scaffold(
         containerColor = BG,
@@ -103,6 +112,7 @@ fun GameScreen(
         }
         // Top bar — row 2: actions (hidden during replay)
         if (!state.replayMode) {
+        val hasEngineMove = state.lastEngineResult != null && state.status == GameStatus.PLAYING
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,8 +122,53 @@ fun GameScreen(
         ) {
             TextButton(onClick = { vm.takeBack() }) { Text("↩ Take Back", color = Color(0xFF4A90D9)) }
             TextButton(onClick = { vm.resign() }) { Text("Resign", color = Color(0xFFE74C3C)) }
+            if (ClaudeClient.isConfigured) {
+                TextButton(
+                    onClick = { vm.askWhy() },
+                    enabled = hasEngineMove && state.coachExplanation == null,
+                ) { Text("💡 Why?", color = if (hasEngineMove) Color(0xFFE8B84B) else Color(0xFF666666)) }
+            } else {
+                TextButton(
+                    onClick = {
+                        val prompt = vm.buildClipboardPrompt()
+                        if (prompt.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(prompt))
+                            copyConfirm = true
+                        }
+                    },
+                    enabled = hasEngineMove,
+                ) { Text(if (copyConfirm) "✓ Copied!" else "📋 Copy", color = if (hasEngineMove) Color(0xFFE8B84B) else Color(0xFF666666)) }
+            }
             TextButton(onClick = { showRules = true }) { Text("? Rules", color = Color(0xFF8888AA)) }
         }
+        }
+
+        // Coach explanation panel — shown when Why? has been tapped
+        AnimatedVisibility(visible = state.coachExplanation != null && state.status == GameStatus.PLAYING && !state.replayMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .background(Color(0xFF252540), RoundedCornerShape(8.dp))
+                    .padding(10.dp)
+                    .heightIn(max = 120.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (state.coachExplanation == "") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFFE8B84B))
+                        Text("Thinking...", color = Color(0xFFAAAAAA), fontSize = 13.sp)
+                    }
+                } else {
+                    Text(
+                        text = state.coachExplanation ?: "",
+                        color = Color(0xFFDDDDDD),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
+                }
+            }
         }
 
         // Fixed-height slot for opening name + game-over banner.

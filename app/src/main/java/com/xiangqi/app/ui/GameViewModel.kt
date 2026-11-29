@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xiangqi.app.data.Profile
+import com.xiangqi.app.engine.ClaudeClient
+import com.xiangqi.app.engine.EngineResult
 import com.xiangqi.app.engine.OpeningBook
 import com.xiangqi.app.engine.PikafishEngine
 import com.xiangqi.app.engine.XiangqiBoard
@@ -37,6 +39,9 @@ data class GameState(
     val playerIsRed: Boolean = true,
     val useWesternPieces: Boolean = false,
     val animatingMove: AnimatingMove? = null,
+    val lastEngineResult: EngineResult? = null,   // PV + score from last engine move
+    val coachExplanation: String? = null,          // null=hidden, ""=loading, text=ready
+    val positionBeforeEngineMove: String? = null,  // FEN before engine moved, for prompt
 )
 
 class GameViewModel(app: Application) : AndroidViewModel(app) {
@@ -128,7 +133,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val uci = "${from}${to}"
         s.board.applyUci(uci)
         _state.value = s.copy(selected = null, lastMove = from to to,
-            openingName = OpeningBook.lookup(s.board))
+            openingName = OpeningBook.lookup(s.board),
+            coachExplanation = null, lastEngineResult = null, positionBeforeEngineMove = null)
         checkGameOver()
         if (_state.value.status == GameStatus.PLAYING) {
             viewModelScope.launch(exceptionHandler) { engineMove() }
@@ -140,8 +146,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(engineThinking = true)
         delay(600)
         val s = _state.value
-        // Update engine position with full move history
-        val uci = withContext(Dispatchers.IO) {
+        val fenBeforeMove = s.board.toFen()
+        val result = withContext(Dispatchers.IO) {
             try {
                 engine.setPosition(XiangqiBoard.START_FEN, s.board.moveHistory)
                 val timeLimitMs = when {
@@ -152,23 +158,23 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                     skillLevel <= 17 -> 2000
                     else             -> 3000
                 }
-                engine.getBestMove(timeLimitMs)
+                engine.getBestMoveResult(timeLimitMs)
             } catch (t: Throwable) {
-                "ERROR:${t.javaClass.simpleName}:${t.message}"
+                null
             }
         }
 
-        if (uci.startsWith("ERROR:")) {
+        if (result == null) {
             _state.value = _state.value.copy(
                 engineThinking = false,
                 status = GameStatus.ENGINE_ERROR,
-                errorMessage = uci
+                errorMessage = "Engine error"
             )
             return
         }
 
+        val uci = result.move
         if (uci.isEmpty() || uci == "(none)") {
-            // Engine has no moves — Red wins
             _state.value = _state.value.copy(
                 engineThinking = false,
                 status = GameStatus.RED_WIN
@@ -187,6 +193,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 lastMove = from to to,
                 openingName = OpeningBook.lookup(_state.value.board),
                 animatingMove = AnimatingMove(from, to, piece),
+                lastEngineResult = result,
+                positionBeforeEngineMove = fenBeforeMove,
+                coachExplanation = null,
             )
             checkGameOver()
         } catch (t: Throwable) {
@@ -243,6 +252,57 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    fun askWhy() {
+        val s = _state.value
+        val result = s.lastEngineResult ?: return
+        val fen = s.positionBeforeEngineMove ?: return
+        _state.value = s.copy(coachExplanation = "")  // empty = loading
+        viewModelScope.launch {
+            try {
+                val explanation = ClaudeClient.explain(buildCoachPrompt(fen, result))
+                _state.value = _state.value.copy(coachExplanation = explanation)
+            } catch (t: Throwable) {
+                _state.value = _state.value.copy(
+                    coachExplanation = "Could not get explanation: ${t.message}"
+                )
+            }
+        }
+    }
+
+    fun buildClipboardPrompt(): String {
+        val s = _state.value
+        val result = s.lastEngineResult ?: return ""
+        val fen = s.positionBeforeEngineMove ?: return ""
+        return buildCoachPrompt(fen, result)
+    }
+
+    private fun buildCoachPrompt(fen: String, result: EngineResult): String {
+        val depthInstruction = when {
+            skillLevel <= 3  -> "2 simple sentences suitable for a beginner"
+            skillLevel <= 10 -> "3-4 sentences covering the immediate tactic and the strategic plan"
+            else             -> "4-5 sentences including tactical motifs, positional themes, and follow-up plans"
+        }
+        val scoreStr = when {
+            result.mateIn != null -> "Mate in ${kotlin.math.abs(result.mateIn)} for ${if (result.mateIn > 0) "Red" else "Black"}"
+            result.scoreCp != null -> {
+                val pawns = result.scoreCp / 100.0
+                val side = if (result.scoreCp >= 0) "Red" else "Black"
+                "%.1f points in favour of $side".format(kotlin.math.abs(pawns))
+            }
+            else -> "unknown"
+        }
+        val pvStr = if (result.pv.isNotBlank()) result.pv else result.move
+        return """You are a Xiangqi (Chinese chess) coach. The position before the engine's move is:
+FEN: $fen
+The engine played: ${result.move}
+Best line (principal variation): $pvStr
+Evaluation: $scoreStr
+
+Explain in $depthInstruction why this was the best move.
+Use Xiangqi piece names: Chariot, Cannon, Horse, Elephant, Advisor, General, Soldier.
+Do not use chess piece names like rook, bishop, or knight."""
     }
 
     fun onAnimationDone() {
