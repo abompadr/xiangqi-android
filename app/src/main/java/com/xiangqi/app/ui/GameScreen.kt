@@ -479,12 +479,11 @@ private fun BoardCoordOverlay(totalW: Dp, totalH: Dp, flipped: Boolean, modifier
 
         // File labels (a–i) in the bottom margin row
         for (f in 0..8) {
-            val fileChar = ('a' + f).toString()
+            val fileChar = ('a'.code + f).toChar().toString()
             Box(
                 modifier = Modifier
                     .offset(x = marginX + spacingW * f - spacingW / 2, y = marginY + spacingH * 9)
-                    .width(spacingW)
-                    .height(spacingH),
+                    .size(spacingW, spacingH),
                 contentAlignment = Alignment.Center
             ) {
                 Text(fileChar, color = coordColor, fontSize = coordFontSp,
@@ -581,16 +580,32 @@ private fun ReplayNavRow(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
         ) {
             if (comment != null) {
-                val lossStr = "%.1f".format(comment.cpLoss / 100.0)
+                val evalText = when {
+                    comment.isMate && comment.scoreAfter >= 10000 -> "Mate for Red"
+                    comment.isMate && comment.scoreAfter <= -10000 -> "Mate for Black"
+                    else -> {
+                        val pawns = kotlin.math.abs(comment.scoreAfter) / 100.0
+                        val side = if (comment.scoreAfter >= 0) "Red" else "Black"
+                        "Eval: +%.1f %s".format(pawns, side)
+                    }
+                }
+                val suggestionText = if (comment.bestMoveNatural != null) {
+                    val lossStr = "%.1f".format(comment.cpLoss / 100.0)
+                    "  · Better: ${comment.bestMoveNatural} (−${lossStr})"
+                } else ""
+                val hasSuggestion = comment.bestMoveNatural != null
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF3A2010), RoundedCornerShape(8.dp))
+                        .background(
+                            if (hasSuggestion) Color(0xFF3A2010) else Color(0xFF1E2A1E),
+                            RoundedCornerShape(8.dp)
+                        )
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "? Better: ${comment.bestMoveNatural}  (−${lossStr} pts)",
-                        color = Color(0xFFE8B84B),
+                        text = evalText + suggestionText,
+                        color = if (hasSuggestion) Color(0xFFE8B84B) else Color(0xFF88CC88),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                     )

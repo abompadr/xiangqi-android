@@ -1,6 +1,7 @@
 package com.xiangqi.app.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xiangqi.app.data.Profile
@@ -24,9 +25,11 @@ data class AnimatingMove(val from: XqSquare, val to: XqSquare, val piece: Int)
 data class MoveReview(
     val moveIndex: Int,
     val playedMove: String,
-    val bestMove: String,
-    val cpLoss: Int,
-    val bestMoveNatural: String,
+    val bestMove: String?,       // null if the player's move was best
+    val cpLoss: Int,             // 0 if no loss
+    val bestMoveNatural: String?, // null if no suggestion
+    val scoreAfter: Int,         // position eval after the move, from Red's POV (centipawns)
+    val isMate: Boolean,         // true when scoreAfter represents a mate score
 )
 
 data class GameState(
@@ -258,6 +261,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         if (s.reviewInProgress) return
         val history = s.board.moveHistory.toList()
+        Log.d("ReviewGame", "reviewGame() called, history size=${history.size}, playerIsRed=$playerIsRed")
         if (history.isEmpty()) {
             startReplayWithComments(emptyMap())
             return
@@ -265,6 +269,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = s.copy(reviewInProgress = true)
         viewModelScope.launch(exceptionHandler) {
             val comments = analyzePlayerMoves(history, playerIsRed)
+            Log.d("ReviewGame", "analysis done, comments=${comments.size}: $comments")
             startReplayWithComments(comments)
         }
     }
@@ -283,9 +288,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 engine.setPosition(XiangqiBoard.START_FEN, movesBeforePlayer)
                 val evalBefore = try {
                     engine.getBestMoveResult(2000)
-                } catch (_: Throwable) { continue }
+                } catch (t: Throwable) {
+                    Log.e("ReviewGame", "evalBefore failed at i=$i", t)
+                    continue
+                }
 
                 val bestMove = evalBefore.move
+                Log.d("ReviewGame", "i=$i playerMove=${history[i]} bestMove=$bestMove scoreCp=${evalBefore.scoreCp} mateIn=${evalBefore.mateIn}")
                 if (bestMove.isEmpty() || bestMove == "(none)") continue
 
                 val playerMove = history[i]
@@ -293,25 +302,38 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 engine.setPosition(XiangqiBoard.START_FEN, history.take(i + 1))
                 val evalAfter = try {
                     engine.getBestMoveResult(2000)
-                } catch (_: Throwable) { continue }
+                } catch (t: Throwable) {
+                    Log.e("ReviewGame", "evalAfter failed at i=$i", t)
+                    continue
+                }
 
                 val scoreBefore = evalBefore.mateIn?.let { if (it > 0) 10000 else -10000 }
                     ?: evalBefore.scoreCp ?: continue
-                val scoreAfter  = evalAfter.mateIn?.let { if (it > 0) 10000 else -10000 }
+                // evalAfter is from the opponent's POV (side to move flipped), so negate it
+                val scoreAfterRaw = evalAfter.mateIn?.let { if (it > 0) 10000 else -10000 }
                     ?: evalAfter.scoreCp ?: continue
+                val scoreAfter = -scoreAfterRaw
+                val isMate = evalAfter.mateIn != null
 
+                // Both scores are now from Red's POV.
+                // cpLoss for the player: how much the position worsened for them.
                 val cpLoss = if (isRed) scoreBefore - scoreAfter else scoreAfter - scoreBefore
+                Log.d("ReviewGame", "  scoreBefore=$scoreBefore scoreAfter=$scoreAfter cpLoss=$cpLoss (isRed=$isRed)")
 
-                if (cpLoss >= 100 && playerMove != bestMove) {
-                    val replayIdx = i + 1
-                    comments[replayIdx] = MoveReview(
-                        moveIndex = i,
-                        playedMove = playerMove,
-                        bestMove = bestMove,
-                        cpLoss = cpLoss,
-                        bestMoveNatural = toNaturalUci(bestMove),
-                    )
+                val replayIdx = i + 1
+                val isBadMove = cpLoss >= 100 && playerMove != bestMove
+                if (isBadMove) {
+                    Log.d("ReviewGame", "  -> BAD MOVE at replayIdx=$replayIdx, best=$bestMove natural=${toNaturalUci(bestMove)}")
                 }
+                comments[replayIdx] = MoveReview(
+                    moveIndex = i,
+                    playedMove = playerMove,
+                    bestMove = if (isBadMove) bestMove else null,
+                    cpLoss = if (isBadMove) cpLoss else 0,
+                    bestMoveNatural = if (isBadMove) toNaturalUci(bestMove) else null,
+                    scoreAfter = scoreAfter,
+                    isMate = isMate,
+                )
             }
 
             engine.setSkillLevel(skillLevel)
