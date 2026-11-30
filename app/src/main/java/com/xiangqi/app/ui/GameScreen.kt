@@ -7,10 +7,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,8 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -28,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xiangqi.app.data.Profile
-import com.xiangqi.app.engine.ClaudeClient
 import com.xiangqi.app.engine.Piece
 import com.xiangqi.app.engine.XiangqiBoard
 import com.xiangqi.app.engine.XqSquare
@@ -80,11 +75,8 @@ fun GameScreen(
 ) {
     val state by vm.state.collectAsState()
     var showRules by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    var copyConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(profile) { vm.startGame(profile) }
-    LaunchedEffect(state.lastEngineResult) { copyConfirm = false }
 
     Scaffold(
         containerColor = BG,
@@ -112,7 +104,6 @@ fun GameScreen(
         }
         // Top bar — row 2: actions (hidden during replay)
         if (!state.replayMode) {
-        val hasEngineMove = state.lastEngineResult != null && state.status == GameStatus.PLAYING
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -122,53 +113,8 @@ fun GameScreen(
         ) {
             TextButton(onClick = { vm.takeBack() }) { Text("↩ Take Back", color = Color(0xFF4A90D9)) }
             TextButton(onClick = { vm.resign() }) { Text("Resign", color = Color(0xFFE74C3C)) }
-            if (ClaudeClient.isConfigured) {
-                TextButton(
-                    onClick = { vm.askWhy() },
-                    enabled = hasEngineMove && state.coachExplanation == null,
-                ) { Text("💡 Why?", color = if (hasEngineMove) Color(0xFFE8B84B) else Color(0xFF666666)) }
-            } else {
-                TextButton(
-                    onClick = {
-                        val prompt = vm.buildClipboardPrompt()
-                        if (prompt.isNotBlank()) {
-                            clipboard.setText(AnnotatedString(prompt))
-                            copyConfirm = true
-                        }
-                    },
-                    enabled = hasEngineMove,
-                ) { Text(if (copyConfirm) "✓ Copied!" else "📋 Copy", color = if (hasEngineMove) Color(0xFFE8B84B) else Color(0xFF666666)) }
-            }
             TextButton(onClick = { showRules = true }) { Text("? Rules", color = Color(0xFF8888AA)) }
         }
-        }
-
-        // Coach explanation panel — shown when Why? has been tapped
-        AnimatedVisibility(visible = state.coachExplanation != null && state.status == GameStatus.PLAYING && !state.replayMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .background(Color(0xFF252540), RoundedCornerShape(8.dp))
-                    .padding(10.dp)
-                    .heightIn(max = 120.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (state.coachExplanation == "") {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFFE8B84B))
-                        Text("Thinking...", color = Color(0xFFAAAAAA), fontSize = 13.sp)
-                    }
-                } else {
-                    Text(
-                        text = state.coachExplanation ?: "",
-                        color = Color(0xFFDDDDDD),
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.verticalScroll(rememberScrollState())
-                    )
-                }
-            }
         }
 
         // Fixed-height slot for opening name + game-over banner.
@@ -195,6 +141,8 @@ fun GameScreen(
                     message = msg,
                     bannerColor = bannerColor,
                     replayMode = state.replayMode,
+                    reviewInProgress = state.reviewInProgress,
+                    onReview = { vm.reviewGame() },
                     onReplay = { vm.startReplay() },
                     onPlayAgain = { vm.playAgain() },
                     onBack = onBack
@@ -244,13 +192,23 @@ fun GameScreen(
             }
             val padH = boardW / 16
             val padV = boardH / 18
+            val totalW = boardW + padH * 2
+            val totalH = boardH + padV * 2
             XiangqiBoardViewPublic(
                 state = state,
                 flipped = flipped,
-                modifier = Modifier.size(boardW + padH * 2, boardH + padV * 2),
+                modifier = Modifier.size(totalW, totalH),
                 onSquare = { vm.onSquareTapped(it) },
                 onAnimationDone = { vm.onAnimationDone() }
             )
+            // Coordinate overlay — only during reviewed replay
+            if (state.moveComments.isNotEmpty()) {
+                BoardCoordOverlay(
+                    totalW = totalW, totalH = totalH,
+                    flipped = flipped,
+                    modifier = Modifier.size(totalW, totalH)
+                )
+            }
         }
 
         // Timer for the side at the bottom of the board
@@ -265,6 +223,7 @@ fun GameScreen(
             ReplayNavRow(
                 index = state.replayIndex,
                 total = state.completedMoveHistory.size,
+                comment = state.moveComments[state.replayIndex],
                 onPrev = { vm.replayPrev() },
                 onNext = { vm.replayNext() }
             )
@@ -507,12 +466,57 @@ internal fun XiangqiBoardViewPublic(
     }
 }
 
+// ── Coordinate overlay ────────────────────────────────────────────────────────
+@Composable
+private fun BoardCoordOverlay(totalW: Dp, totalH: Dp, flipped: Boolean, modifier: Modifier) {
+    BoxWithConstraints(modifier = modifier) {
+        val spacingW = totalW / 10
+        val spacingH = totalH / 11
+        val marginX  = spacingW
+        val marginY  = spacingH
+        val coordFontSp = (spacingW.value * 0.38f).sp
+        val coordColor  = Color(0xFF5C3A1E)
+
+        // File labels (a–i) in the bottom margin row
+        for (f in 0..8) {
+            val fileChar = ('a' + f).toString()
+            Box(
+                modifier = Modifier
+                    .offset(x = marginX + spacingW * f - spacingW / 2, y = marginY + spacingH * 9)
+                    .width(spacingW)
+                    .height(spacingH),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(fileChar, color = coordColor, fontSize = coordFontSp,
+                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
+        }
+
+        // Rank labels (1–10) in the left margin column
+        for (r in 0..9) {
+            val rankLabel = if (!flipped) (10 - r).toString() else (r + 1).toString()
+            Box(
+                modifier = Modifier
+                    .offset(x = 0.dp, y = marginY + spacingH * r - spacingH / 2)
+                    .width(marginX)
+                    .height(spacingH),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(rankLabel, color = coordColor, fontSize = coordFontSp,
+                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
 // ── Game-over banner ──────────────────────────────────────────────────────────
 @Composable
 private fun GameOverBanner(
     message: String,
     bannerColor: Color,
     replayMode: Boolean,
+    reviewInProgress: Boolean,
+    onReview: () -> Unit,
     onReplay: () -> Unit,
     onPlayAgain: () -> Unit,
     onBack: () -> Unit,
@@ -528,6 +532,15 @@ private fun GameOverBanner(
         Text(message, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
             modifier = Modifier.weight(1f))
         if (!replayMode) {
+            if (reviewInProgress) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp).padding(end = 4.dp),
+                    strokeWidth = 2.dp,
+                    color = Color(0xFFE8B84B)
+                )
+            } else {
+                TextButton(onClick = onReview) { Text("🔍 Review", color = Color(0xFFE8B84B), fontSize = 13.sp) }
+            }
             TextButton(onClick = onReplay) { Text("↺ Replay", color = Color(0xFFE8B84B), fontSize = 13.sp) }
         }
         TextButton(onClick = onPlayAgain) { Text("Play Again", color = Color(0xFF4CAF50), fontSize = 13.sp) }
@@ -537,20 +550,52 @@ private fun GameOverBanner(
 
 // ── Replay navigation row ─────────────────────────────────────────────────────
 @Composable
-private fun ReplayNavRow(index: Int, total: Int, onPrev: () -> Unit, onNext: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextButton(onClick = onPrev, enabled = index > 0) {
-            Text("‹ Prev", color = if (index > 0) Color(0xFF4A90D9) else Color(0xFF444466))
+private fun ReplayNavRow(
+    index: Int,
+    total: Int,
+    comment: MoveReview?,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onPrev, enabled = index > 0) {
+                Text("‹ Prev", color = if (index > 0) Color(0xFF4A90D9) else Color(0xFF444466))
+            }
+            Text("Move $index / $total", color = Color.White, fontSize = 14.sp)
+            TextButton(onClick = onNext, enabled = index < total) {
+                Text("Next ›", color = if (index < total) Color(0xFF4A90D9) else Color(0xFF444466))
+            }
         }
-        Text("Move $index / $total", color = Color.White, fontSize = 14.sp)
-        TextButton(onClick = onNext, enabled = index < total) {
-            Text("Next ›", color = if (index < total) Color(0xFF4A90D9) else Color(0xFF444466))
+        // Fixed-height slot: always reserves space so the board never resizes when comment appears.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+        ) {
+            if (comment != null) {
+                val lossStr = "%.1f".format(comment.cpLoss / 100.0)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF3A2010), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "? Better: ${comment.bestMoveNatural}  (−${lossStr} pts)",
+                        color = Color(0xFFE8B84B),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
     }
 }
