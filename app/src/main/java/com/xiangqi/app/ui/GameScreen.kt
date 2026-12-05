@@ -239,7 +239,11 @@ fun GameScreen(
                 total = state.completedMoveHistory.size,
                 comment = state.moveComments[state.replayIndex],
                 onPrev = { vm.replayPrev() },
-                onNext = { vm.replayNext() }
+                onNext = { vm.replayNext() },
+                onSave = {
+                    vm.saveGame(ctx)
+                    scope.launch { snackbarHostState.showSnackbar("Game saved") }
+                },
             )
         } else {
             Spacer(Modifier.height(8.dp))
@@ -652,6 +656,7 @@ private fun ReplayNavRow(
     comment: MoveReview?,
     onPrev: () -> Unit,
     onNext: () -> Unit,
+    onSave: () -> Unit,
 ) {
     Column {
         Row(
@@ -667,6 +672,9 @@ private fun ReplayNavRow(
             Text("Move $index / $total", color = Color.White, fontSize = 14.sp)
             TextButton(onClick = onNext, enabled = index < total) {
                 Text("Next ›", color = if (index < total) Color(0xFF4A90D9) else Color(0xFF444466))
+            }
+            TextButton(onClick = onSave) {
+                Text("Save", color = Color(0xFFE8B84B), fontSize = 13.sp)
             }
         }
         // Fixed-height slot: always reserves space so the board never resizes when comment appears.
