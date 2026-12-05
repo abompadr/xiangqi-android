@@ -1,8 +1,6 @@
 package com.xiangqi.app.engine
 
 import android.content.Context
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 data class EngineResult(
     val move: String,
@@ -33,7 +31,11 @@ class PikafishEngine(context: Context) {
     private external fun nativeStop()
     private external fun nativeIsAlive(): Boolean
 
-    suspend fun start() = withContext(Dispatchers.IO) {
+    // All engine methods below are intentionally NOT dispatched internally.
+    // Callers must already be on an appropriate dispatcher (e.g. engineDispatcher
+    // in GameViewModel) to serialize all engine I/O on a single thread.
+
+    fun start() {
         nativeStart(nnuePath)
         send("uci")
         waitFor("uciok")
@@ -51,15 +53,15 @@ class PikafishEngine(context: Context) {
         send("position fen $fen$movePart")
     }
 
-    suspend fun getBestMove(timeLimitMs: Int = 2000): String =
-        getBestMoveResult(timeLimitMs).move
-
-    suspend fun syncReady() = withContext(Dispatchers.IO) {
+    fun syncReady() {
         send("isready")
         waitFor("readyok")
     }
 
-    suspend fun getBestMoveResult(timeLimitMs: Int = 2000): EngineResult = withContext(Dispatchers.IO) {
+    fun getBestMove(timeLimitMs: Int = 2000): String =
+        getBestMoveResult(timeLimitMs).move
+
+    fun getBestMoveResult(timeLimitMs: Int = 2000): EngineResult {
         send("go movetime $timeLimitMs")
         var bestMove = ""
         var lastPv = ""
@@ -69,12 +71,10 @@ class PikafishEngine(context: Context) {
             val line = nativeReadLine()
             if (line.startsWith("ERROR:")) throw RuntimeException(line)
             if (line.startsWith("info") && line.contains("pv")) {
-                // Parse score
-                val cpMatch  = Regex("score cp (-?\\d+)").find(line)
+                val cpMatch   = Regex("score cp (-?\\d+)").find(line)
                 val mateMatch = Regex("score mate (-?\\d+)").find(line)
                 lastScoreCp = cpMatch?.groupValues?.get(1)?.toIntOrNull()
                 lastMateIn  = mateMatch?.groupValues?.get(1)?.toIntOrNull()
-                // Parse pv
                 val pvIdx = line.indexOf(" pv ")
                 if (pvIdx >= 0) lastPv = line.substring(pvIdx + 4).trim()
             }
@@ -84,7 +84,7 @@ class PikafishEngine(context: Context) {
                 break
             }
         }
-        EngineResult(move = bestMove, pv = lastPv, scoreCp = lastScoreCp, mateIn = lastMateIn)
+        return EngineResult(move = bestMove, pv = lastPv, scoreCp = lastScoreCp, mateIn = lastMateIn)
     }
 
     fun stop() {
@@ -104,3 +104,4 @@ class PikafishEngine(context: Context) {
         }
     }
 }
+

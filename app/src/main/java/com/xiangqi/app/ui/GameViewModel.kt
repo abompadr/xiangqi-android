@@ -14,10 +14,12 @@ import com.xiangqi.app.engine.XiangqiBoard
 import com.xiangqi.app.engine.XqSquare
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,7 +66,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     init { OpeningBook.load(app) }
 
+    // Single-threaded dispatcher: serializes all engine UCI I/O so live moves
+    // and background analysis never interleave commands.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val engineDispatcher = Dispatchers.IO.limitedParallelism(1)
+
     private var timerJob: Job? = null
+    private var bgAnalysisJob: Job? = null
     private var skillLevel: Int = 10
     private var playerIsRed: Boolean = true
     private var useWesternPieces: Boolean = false
@@ -72,6 +80,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     private var profileName: String = ""
     private var computerTimeMinutes: Int = 5
     private var playerTimeMinutes: Int = 0
+    // Accumulates analysis results produced during the game; merged into state
+    // incrementally so reviewGame() only needs to fill the gap.
+    private val partialComments = mutableMapOf<Int, MoveReview>()
 
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         _state.value = _state.value.copy(
@@ -96,6 +107,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val redTimeMs   = if (p.playAsRed) playerTimeMs   else computerTimeMs
         val blackTimeMs = if (p.playAsRed) computerTimeMs else playerTimeMs
         val board = XiangqiBoard()
+        bgAnalysisJob?.cancel()
+        bgAnalysisJob = null
+        partialComments.clear()
         _state.value = GameState(
             board = board,
             redTimeMs = redTimeMs,
@@ -105,7 +119,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         )
         startTimer()
         viewModelScope.launch(exceptionHandler) {
-            withContext(Dispatchers.IO) {
+            withContext(engineDispatcher) {
                 engine.start()
                 engine.setSkillLevel(skillLevel)
                 engine.setPosition(XiangqiBoard.START_FEN)
@@ -154,10 +168,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun engineMove() {
         if (!engineReady) return
+        // Cancel any background analysis — it will restart after this move.
+        bgAnalysisJob?.cancel()
+        bgAnalysisJob = null
         _state.value = _state.value.copy(engineThinking = true)
         delay(600)
         val s = _state.value
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(engineDispatcher) {
             try {
                 engine.setPosition(XiangqiBoard.START_FEN, s.board.moveHistory)
                 val timeLimitMs = when {
@@ -205,12 +222,41 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 animatingMove = AnimatingMove(from, to, piece),
             )
             checkGameOver()
+            // After the engine replies and the game is still running, analyze the
+            // player move that just completed (second-to-last in history) in the
+            // background while waiting for the human's next move.
+            if (_state.value.status == GameStatus.PLAYING) {
+                launchBackgroundAnalysis()
+            }
         } catch (t: Throwable) {
             _state.value = _state.value.copy(
                 engineThinking = false,
                 status = GameStatus.ENGINE_ERROR,
                 errorMessage = "applyUci($uci): ${t.javaClass.simpleName}: ${t.message}"
             )
+        }
+    }
+
+    // Analyzes the most-recently-completed player move (history[size-2]) in the
+    // background using the idle time while waiting for the human's next input.
+    private fun launchBackgroundAnalysis() {
+        val history = _state.value.board.moveHistory.toList()
+        // Player move is at history[size-2]; engine reply is at history[size-1].
+        val playerMoveIndex = history.size - 2
+        if (playerMoveIndex < 0) return
+        val isPlayerMove = if (playerIsRed) playerMoveIndex % 2 == 0
+                           else             playerMoveIndex % 2 == 1
+        if (!isPlayerMove) return
+        // Skip if already analyzed.
+        val replayIdx = playerMoveIndex + 1
+        if (partialComments.containsKey(replayIdx)) return
+
+        bgAnalysisJob = viewModelScope.launch(exceptionHandler) {
+            val review = analyzeSingleMove(history, playerMoveIndex, playerIsRed)
+            if (review != null && isActive) {
+                partialComments[replayIdx] = review
+                Log.d("BgAnalysis", "pre-analyzed replayIdx=$replayIdx cpLoss=${review.cpLoss}")
+            }
         }
     }
 
@@ -268,8 +314,10 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun reviewGame() {
         val s = _state.value
         if (s.reviewInProgress) return
+        bgAnalysisJob?.cancel()
+        bgAnalysisJob = null
         val history = s.completedMoveHistory
-        Log.d("ReviewGame", "reviewGame() called, history size=${history.size}, playerIsRed=$playerIsRed")
+        Log.d("ReviewGame", "reviewGame() called, history size=${history.size}, playerIsRed=$playerIsRed, preAnalyzed=${partialComments.size}")
         if (history.isEmpty()) {
             startReplayWithComments(emptyMap())
             return
@@ -283,72 +331,90 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun analyzePlayerMoves(history: List<String>, isRed: Boolean): Map<Int, MoveReview> {
-        return withContext(Dispatchers.IO) {
+        return withContext(engineDispatcher) {
+            // Merge in any results already gathered during the game.
             val comments = mutableMapOf<Int, MoveReview>()
-            // Sync with engine to flush any leftover output from the last game move
+            comments.putAll(partialComments)
+
             engine.syncReady()
             engine.setSkillLevel(20)
 
             for (i in history.indices) {
                 val isPlayerMove = if (isRed) i % 2 == 0 else i % 2 == 1
                 if (!isPlayerMove) continue
-
-                val movesBeforePlayer = history.take(i)
-
-                engine.setPosition(XiangqiBoard.START_FEN, movesBeforePlayer)
-                val evalBefore = try {
-                    engine.getBestMoveResult(2000)
-                } catch (t: Throwable) {
-                    Log.e("ReviewGame", "evalBefore failed at i=$i", t)
-                    continue
-                }
-
-                val bestMove = evalBefore.move
-                Log.d("ReviewGame", "i=$i playerMove=${history[i]} bestMove=$bestMove scoreCp=${evalBefore.scoreCp} mateIn=${evalBefore.mateIn}")
-                if (bestMove.isEmpty() || bestMove == "(none)") continue
-
-                val playerMove = history[i]
-
-                engine.setPosition(XiangqiBoard.START_FEN, history.take(i + 1))
-                val evalAfter = try {
-                    engine.getBestMoveResult(2000)
-                } catch (t: Throwable) {
-                    Log.e("ReviewGame", "evalAfter failed at i=$i", t)
-                    continue
-                }
-
-                val scoreBefore = evalBefore.mateIn?.let { if (it > 0) 10000 else -10000 }
-                    ?: evalBefore.scoreCp ?: continue
-                // evalAfter is from the opponent's POV (side to move flipped), so negate it
-                val scoreAfterRaw = evalAfter.mateIn?.let { if (it > 0) 10000 else -10000 }
-                    ?: evalAfter.scoreCp ?: continue
-                val scoreAfter = -scoreAfterRaw
-                val isMate = evalAfter.mateIn != null
-
-                // Both scores are now from Red's POV.
-                // cpLoss for the player: how much the position worsened for them.
-                val cpLoss = if (isRed) scoreBefore - scoreAfter else scoreAfter - scoreBefore
-                Log.d("ReviewGame", "  scoreBefore=$scoreBefore scoreAfter=$scoreAfter cpLoss=$cpLoss (isRed=$isRed)")
-
                 val replayIdx = i + 1
-                val isBadMove = cpLoss >= 100 && playerMove != bestMove
-                if (isBadMove) {
-                    Log.d("ReviewGame", "  -> BAD MOVE at replayIdx=$replayIdx, best=$bestMove natural=${toNaturalUci(bestMove)}")
-                }
-                comments[replayIdx] = MoveReview(
-                    moveIndex = i,
-                    playedMove = playerMove,
-                    bestMove = if (isBadMove) bestMove else null,
-                    cpLoss = if (isBadMove) cpLoss else 0,
-                    bestMoveNatural = if (isBadMove) toNaturalUci(bestMove) else null,
-                    scoreAfter = scoreAfter,
-                    isMate = isMate,
-                )
+                // Skip moves already analyzed in the background.
+                if (comments.containsKey(replayIdx)) continue
+
+                val review = analyzeSingleMoveInner(history, i, isRed)
+                if (review != null) comments[replayIdx] = review
             }
 
             engine.setSkillLevel(skillLevel)
             comments
         }
+    }
+
+    // Analyzes a single player move at history[moveIndex] for background use.
+    // Sets skill 20, runs two evals, restores game skill. Returns null on error.
+    private suspend fun analyzeSingleMove(history: List<String>, moveIndex: Int, isRed: Boolean): MoveReview? {
+        return withContext(engineDispatcher) {
+            engine.syncReady()
+            engine.setSkillLevel(20)
+            val result = analyzeSingleMoveInner(history, moveIndex, isRed)
+            engine.setSkillLevel(skillLevel)
+            result
+        }
+    }
+
+    // Runs two engine evals for history[i]. Must be called inside engineDispatcher
+    // with skill level already set to 20.
+    private fun analyzeSingleMoveInner(history: List<String>, i: Int, isRed: Boolean): MoveReview? {
+        engine.setPosition(XiangqiBoard.START_FEN, history.take(i))
+        val evalBefore = try {
+            engine.getBestMoveResult(2000)
+        } catch (t: Throwable) {
+            Log.e("ReviewGame", "evalBefore failed at i=$i", t)
+            return null
+        }
+
+        val bestMove = evalBefore.move
+        Log.d("ReviewGame", "i=$i playerMove=${history[i]} bestMove=$bestMove scoreCp=${evalBefore.scoreCp} mateIn=${evalBefore.mateIn}")
+        if (bestMove.isEmpty() || bestMove == "(none)") return null
+        val playerMove = history[i]
+
+        engine.setPosition(XiangqiBoard.START_FEN, history.take(i + 1))
+        val evalAfter = try {
+            engine.getBestMoveResult(2000)
+        } catch (t: Throwable) {
+            Log.e("ReviewGame", "evalAfter failed at i=$i", t)
+            return null
+        }
+
+        val scoreBefore = evalBefore.mateIn?.let { if (it > 0) 10000 else -10000 }
+            ?: evalBefore.scoreCp ?: return null
+        // evalAfter is from the opponent's POV (side to move flipped), so negate it.
+        val scoreAfterRaw = evalAfter.mateIn?.let { if (it > 0) 10000 else -10000 }
+            ?: evalAfter.scoreCp ?: return null
+        val scoreAfter = -scoreAfterRaw
+        val isMate = evalAfter.mateIn != null
+
+        val cpLoss = if (isRed) scoreBefore - scoreAfter else scoreAfter - scoreBefore
+        Log.d("ReviewGame", "  scoreBefore=$scoreBefore scoreAfter=$scoreAfter cpLoss=$cpLoss (isRed=$isRed)")
+
+        val isBadMove = cpLoss >= 100 && playerMove != bestMove
+        if (isBadMove) {
+            Log.d("ReviewGame", "  -> BAD MOVE at replayIdx=${i + 1}, best=$bestMove natural=${toNaturalUci(bestMove)}")
+        }
+        return MoveReview(
+            moveIndex = i,
+            playedMove = playerMove,
+            bestMove = if (isBadMove) bestMove else null,
+            cpLoss = if (isBadMove) cpLoss else 0,
+            bestMoveNatural = if (isBadMove) toNaturalUci(bestMove) else null,
+            scoreAfter = scoreAfter,
+            isMate = isMate,
+        )
     }
 
     private fun startReplayWithComments(comments: Map<Int, MoveReview>) {
@@ -398,7 +464,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         if (s.engineThinking) return
         // Need at least 2 moves: the player's move and the engine's reply
         if (s.board.moveHistory.size < 2) return
+        bgAnalysisJob?.cancel()
+        bgAnalysisJob = null
         val history = s.board.moveHistory.dropLast(2)
+        // Remove any pre-analyzed results for moves being taken back.
+        val removedIdx = history.size + 1  // 1-based replayIdx of the undone player move
+        partialComments.remove(removedIdx)
         val board = XiangqiBoard()
         history.forEach { board.applyUci(it) }
         val lastMove = if (history.size >= 2)
@@ -407,7 +478,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         else null
         _state.value = s.copy(board = board, selected = null, lastMove = lastMove)
         viewModelScope.launch(exceptionHandler) {
-            withContext(Dispatchers.IO) {
+            withContext(engineDispatcher) {
                 engine.setPosition(XiangqiBoard.START_FEN, board.moveHistory)
             }
         }
