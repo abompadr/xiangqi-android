@@ -90,6 +90,11 @@ fun GameScreen(
         }
     }
 
+    // Auto-dismiss the popup once analysis finishes and replay mode starts
+    LaunchedEffect(state.replayMode) {
+        if (state.replayMode) gameOverDismissed = true
+    }
+
     LaunchedEffect(profile) { vm.startGame(profile) }
 
     Scaffold(
@@ -267,7 +272,7 @@ fun GameScreen(
             message = msg,
             reviewInProgress = state.reviewInProgress,
             onDismiss = { gameOverDismissed = true },
-            onAnalyze = { gameOverDismissed = true; vm.reviewGame() },
+            onAnalyze = { vm.reviewGame() },
             onNewGame = { gameOverDismissed = true; vm.playAgain() },
             onSave    = {
                 vm.saveGame(ctx)
