@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -30,6 +31,7 @@ import com.xiangqi.app.engine.XiangqiBoard
 import com.xiangqi.app.engine.XqSquare
 import java.util.Locale
 import kotlin.math.min
+import kotlinx.coroutines.launch
 
 // ── Colours ──────────────────────────────────────────────────────────────────
 private val BG          = Color(0xFF1A1A2E)
@@ -77,6 +79,9 @@ fun GameScreen(
     val state by vm.state.collectAsState()
     var showRules by remember { mutableStateOf(false) }
     var gameOverDismissed by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // Reset dismissed flag whenever a new game starts
     val isPlaying = state.status == GameStatus.PLAYING
@@ -86,6 +91,7 @@ fun GameScreen(
 
     Scaffold(
         containerColor = BG,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
     Column(
         modifier = Modifier
@@ -257,6 +263,10 @@ fun GameScreen(
             onReview  = { gameOverDismissed = true; vm.reviewGame() },
             onAnalyze = { gameOverDismissed = true; vm.startReplay() },
             onNewGame = { vm.playAgain() },
+            onSave    = {
+                vm.saveGame(ctx)
+                scope.launch { snackbarHostState.showSnackbar("Game saved") }
+            },
         )
     }
 
@@ -539,6 +549,7 @@ private fun GameOverDialog(
     onReview: () -> Unit,
     onAnalyze: () -> Unit,
     onNewGame: () -> Unit,
+    onSave: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -575,6 +586,13 @@ private fun GameOverDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E6B2E))
                 ) {
                     Text("New Game", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onSave,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, Color(0xFFE8B84B))
+                ) {
+                    Text("Save Game", color = Color(0xFFE8B84B))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

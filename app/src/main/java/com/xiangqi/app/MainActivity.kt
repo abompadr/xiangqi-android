@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import com.xiangqi.app.data.Profile
+import com.xiangqi.app.data.SavedGame
 import com.xiangqi.app.engine.Puzzle
 import com.xiangqi.app.engine.PuzzleBook
 import com.xiangqi.app.ui.GameListScreen
@@ -14,6 +15,8 @@ import com.xiangqi.app.ui.GameScreen
 import com.xiangqi.app.ui.GameSetupScreen
 import com.xiangqi.app.ui.PuzzleListScreen
 import com.xiangqi.app.ui.PuzzleScreen
+import com.xiangqi.app.ui.SavedGamesScreen
+import com.xiangqi.app.ui.SavedGameReplayScreen
 import com.xiangqi.app.ui.theme.XiangqiTheme
 
 private sealed interface Screen {
@@ -23,6 +26,8 @@ private sealed interface Screen {
     data class Puzzle(val puzzle: com.xiangqi.app.engine.Puzzle, val index: Int) : Screen
     object GameList : Screen
     data class GameReplay(val game: com.xiangqi.app.engine.Puzzle, val index: Int) : Screen
+    object SavedGameList : Screen
+    data class SavedGameReplay(val game: SavedGame) : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -36,9 +41,10 @@ class MainActivity : ComponentActivity() {
 
                 when (val s = screen) {
                     Screen.Setup -> GameSetupScreen(
-                        onPlay    = { screen = Screen.Game(it) },
-                        onPuzzles = { screen = Screen.PuzzleList },
-                        onGames   = { screen = Screen.GameList },
+                        onPlay       = { screen = Screen.Game(it) },
+                        onPuzzles    = { screen = Screen.PuzzleList },
+                        onGames      = { screen = Screen.GameList },
+                        onSavedGames = { screen = Screen.SavedGameList },
                     )
                     is Screen.Game -> GameScreen(
                         profile = s.profile,
@@ -80,6 +86,14 @@ class MainActivity : ComponentActivity() {
                             } else null,
                         )
                     }
+                    Screen.SavedGameList -> SavedGamesScreen(
+                        onGame = { game -> screen = Screen.SavedGameReplay(game) },
+                        onBack = { screen = Screen.Setup },
+                    )
+                    is Screen.SavedGameReplay -> SavedGameReplayScreen(
+                        game   = s.game,
+                        onBack = { screen = Screen.SavedGameList },
+                    )
                 }
             }
         }

@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xiangqi.app.data.Profile
+import com.xiangqi.app.data.SavedGame
+import com.xiangqi.app.data.SavedGameStore
+import com.xiangqi.app.data.SavedMoveReview
 import com.xiangqi.app.engine.OpeningBook
 import com.xiangqi.app.engine.PikafishEngine
 import com.xiangqi.app.engine.XiangqiBoard
@@ -401,6 +404,38 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 engine.setPosition(XiangqiBoard.START_FEN, board.moveHistory)
             }
         }
+    }
+
+    fun saveGame(ctx: android.content.Context) {
+        val s = _state.value
+        val history = s.board.moveHistory.toList()
+        val result = when (s.status) {
+            GameStatus.RED_WIN   -> "Red wins"
+            GameStatus.BLACK_WIN -> "Black wins"
+            else                 -> "Draw"
+        }
+        val reviews = s.moveComments.mapValues { (_, v) ->
+            SavedMoveReview(
+                playedMove      = v.playedMove,
+                bestMove        = v.bestMove,
+                cpLoss          = v.cpLoss,
+                bestMoveNatural = v.bestMoveNatural,
+                scoreAfter      = v.scoreAfter,
+                isMate          = v.isMate,
+            )
+        }
+        val now = System.currentTimeMillis()
+        val game = SavedGame(
+            id           = now,
+            moves        = history,
+            result       = result,
+            moveCount    = history.size,
+            playerWasRed = playerIsRed,
+            skillLevel   = skillLevel,
+            savedAt      = now,
+            moveReviews  = reviews,
+        )
+        SavedGameStore.save(ctx, game)
     }
 
     fun resign() {

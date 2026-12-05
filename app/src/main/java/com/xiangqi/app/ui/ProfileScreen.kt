@@ -24,6 +24,7 @@ fun GameSetupScreen(
     onPlay: (Profile) -> Unit,
     onPuzzles: () -> Unit = {},
     onGames: () -> Unit = {},
+    onSavedGames: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val saved = remember { GamePrefs.load(ctx) }
@@ -171,6 +172,16 @@ fun GameSetupScreen(
             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF9C27B0))
         ) {
             Text("Full Games", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedButton(
+            onClick = onSavedGames,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF4A90D9))
+        ) {
+            Text("Saved Games", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
 
         Spacer(Modifier.height(16.dp))
