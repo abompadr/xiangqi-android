@@ -247,14 +247,16 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 if (s.board.redToMove) {
                     val newTime = s.redTimeMs - 100
                     if (newTime <= 0) {
-                        _state.value = s.copy(redTimeMs = 0, status = GameStatus.BLACK_WIN)
+                        _state.value = s.copy(redTimeMs = 0, status = GameStatus.BLACK_WIN,
+                            completedMoveHistory = s.board.moveHistory.toList())
                         break
                     }
                     _state.value = s.copy(redTimeMs = newTime)
                 } else {
                     val newTime = s.blackTimeMs - 100
                     if (newTime <= 0) {
-                        _state.value = s.copy(blackTimeMs = 0, status = GameStatus.RED_WIN)
+                        _state.value = s.copy(blackTimeMs = 0, status = GameStatus.RED_WIN,
+                            completedMoveHistory = s.board.moveHistory.toList())
                         break
                     }
                     _state.value = s.copy(blackTimeMs = newTime)
@@ -444,7 +446,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resign() {
-        _state.value = _state.value.copy(status = GameStatus.BLACK_WIN)
+        val history = _state.value.board.moveHistory.toList()
+        _state.value = _state.value.copy(
+            status = GameStatus.BLACK_WIN,
+            completedMoveHistory = history,
+        )
         timerJob?.cancel()
     }
 
