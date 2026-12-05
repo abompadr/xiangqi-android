@@ -267,8 +267,7 @@ fun GameScreen(
             message = msg,
             reviewInProgress = state.reviewInProgress,
             onDismiss = { gameOverDismissed = true },
-            onReview  = { gameOverDismissed = true; vm.reviewGame() },
-            onAnalyze = { gameOverDismissed = true; vm.startReplay() },
+            onAnalyze = { gameOverDismissed = true; vm.reviewGame() },
             onNewGame = { gameOverDismissed = true; vm.playAgain() },
             onSave    = {
                 vm.saveGame(ctx)
@@ -553,7 +552,6 @@ private fun GameOverDialog(
     message: String,
     reviewInProgress: Boolean,
     onDismiss: () -> Unit,
-    onReview: () -> Unit,
     onAnalyze: () -> Unit,
     onNewGame: () -> Unit,
     onSave: () -> Unit,
@@ -609,7 +607,7 @@ private fun GameOverDialog(
                         OutlinedButton(
                             onClick = {},
                             enabled = false,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             border = BorderStroke(1.dp, Color(0xFF555566))
                         ) {
                             CircularProgressIndicator(
@@ -618,23 +616,16 @@ private fun GameOverDialog(
                                 color = Color(0xFFE8B84B)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Review", color = Color(0xFF888899), fontSize = 13.sp)
+                            Text("Analyzing…", color = Color(0xFF888899), fontSize = 13.sp)
                         }
                     } else {
                         OutlinedButton(
-                            onClick = onReview,
-                            modifier = Modifier.weight(1f),
-                            border = BorderStroke(1.dp, Color(0xFFE8B84B))
+                            onClick = onAnalyze,
+                            modifier = Modifier.fillMaxWidth(),
+                            border = BorderStroke(1.dp, Color(0xFF4A90D9))
                         ) {
-                            Text("Review", color = Color(0xFFE8B84B), fontSize = 13.sp)
+                            Text("Analyze with Stockfish", color = Color(0xFF4A90D9), fontSize = 13.sp)
                         }
-                    }
-                    OutlinedButton(
-                        onClick = onAnalyze,
-                        modifier = Modifier.weight(1f),
-                        border = BorderStroke(1.dp, Color(0xFF4A90D9))
-                    ) {
-                        Text("Analyze", color = Color(0xFF4A90D9), fontSize = 13.sp)
                     }
                 }
                 TextButton(
