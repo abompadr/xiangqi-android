@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -75,6 +76,11 @@ fun GameScreen(
 ) {
     val state by vm.state.collectAsState()
     var showRules by remember { mutableStateOf(false) }
+    var gameOverDismissed by remember { mutableStateOf(false) }
+
+    // Reset dismissed flag whenever a new game starts
+    val isPlaying = state.status == GameStatus.PLAYING
+    LaunchedEffect(isPlaying) { if (isPlaying) gameOverDismissed = false }
 
     LaunchedEffect(profile) { vm.startGame(profile) }
 
@@ -117,8 +123,7 @@ fun GameScreen(
         }
         }
 
-        // Fixed-height slot for opening name + game-over banner.
-        // Always reserves space so the board never resizes when messages appear/disappear.
+        // Fixed-height slot for opening name / compact game-over label.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -137,16 +142,16 @@ fun GameScreen(
                     GameStatus.BLACK_WIN -> Color(0xFF1A1A1A)
                     else                 -> Color(0xFF2A3A2A)
                 }
-                GameOverBanner(
-                    message = msg,
-                    bannerColor = bannerColor,
-                    replayMode = state.replayMode,
-                    reviewInProgress = state.reviewInProgress,
-                    onReview = { vm.reviewGame() },
-                    onReplay = { vm.startReplay() },
-                    onPlayAgain = { vm.playAgain() },
-                    onBack = onBack
-                )
+                // Compact status pill shown after the popup is dismissed
+                if (gameOverDismissed) {
+                    Box(
+                        modifier = Modifier
+                            .background(bannerColor, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(msg, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                }
             } else {
                 val openingName = state.openingName
                 if (openingName != null) {
@@ -235,6 +240,24 @@ fun GameScreen(
     // Rules dialog
     if (showRules) {
         RulesDialog(onDismiss = { showRules = false })
+    }
+
+    // Game-over popup
+    if (state.status != GameStatus.PLAYING && !gameOverDismissed) {
+        val msg = when (state.status) {
+            GameStatus.RED_WIN      -> "Red wins!"
+            GameStatus.BLACK_WIN    -> "Black wins!"
+            GameStatus.ENGINE_ERROR -> "Engine error"
+            else                    -> "Draw"
+        }
+        GameOverDialog(
+            message = msg,
+            reviewInProgress = state.reviewInProgress,
+            onDismiss = { gameOverDismissed = true },
+            onReview  = { gameOverDismissed = true; vm.reviewGame() },
+            onAnalyze = { gameOverDismissed = true; vm.startReplay() },
+            onNewGame = { vm.playAgain() },
+        )
     }
 
     } // end Scaffold
@@ -470,20 +493,20 @@ internal fun XiangqiBoardViewPublic(
 @Composable
 private fun BoardCoordOverlay(totalW: Dp, totalH: Dp, flipped: Boolean, modifier: Modifier) {
     BoxWithConstraints(modifier = modifier) {
-        val spacingW = totalW / 10
-        val spacingH = totalH / 11
-        val marginX  = spacingW
-        val marginY  = spacingH
-        val coordFontSp = (spacingW.value * 0.38f).sp
+        // Use maxWidth/maxHeight from the constraints — identical to totalW/totalH
+        // but avoids any Dp arithmetic drift from the passed-in values.
+        val sW = maxWidth  / 10f
+        val sH = maxHeight / 11f
+        val coordFontSp = (sW.value * 0.38f).sp
         val coordColor  = Color(0xFF5C3A1E)
 
-        // File labels (a–i) in the bottom margin row
+        // File labels (a–i): nudged down by 0.3*sH so they clear the bottom pieces.
         for (f in 0..8) {
             val fileChar = ('a'.code + f).toChar().toString()
             Box(
                 modifier = Modifier
-                    .offset(x = marginX + spacingW * f - spacingW / 2, y = marginY + spacingH * 9)
-                    .size(spacingW, spacingH),
+                    .offset(x = sW * f + sW / 2, y = sH * 10 + sH * 0.3f)
+                    .size(sW, sH),
                 contentAlignment = Alignment.Center
             ) {
                 Text(fileChar, color = coordColor, fontSize = coordFontSp,
@@ -491,14 +514,13 @@ private fun BoardCoordOverlay(totalW: Dp, totalH: Dp, flipped: Boolean, modifier
             }
         }
 
-        // Rank labels (1–10) in the left margin column
+        // Rank labels (1–10): nudged left by 0.3*sW so they clear column-a pieces.
         for (r in 0..9) {
             val rankLabel = if (!flipped) (10 - r).toString() else (r + 1).toString()
             Box(
                 modifier = Modifier
-                    .offset(x = 0.dp, y = marginY + spacingH * r - spacingH / 2)
-                    .width(marginX)
-                    .height(spacingH),
+                    .offset(x = -(sW * 0.3f), y = sH * r + sH / 2)
+                    .size(sW, sH),
                 contentAlignment = Alignment.Center
             ) {
                 Text(rankLabel, color = coordColor, fontSize = coordFontSp,
@@ -508,43 +530,97 @@ private fun BoardCoordOverlay(totalW: Dp, totalH: Dp, flipped: Boolean, modifier
     }
 }
 
-// ── Game-over banner ──────────────────────────────────────────────────────────
+// ── Game-over dialog ──────────────────────────────────────────────────────────
 @Composable
-private fun GameOverBanner(
+private fun GameOverDialog(
     message: String,
-    bannerColor: Color,
-    replayMode: Boolean,
     reviewInProgress: Boolean,
+    onDismiss: () -> Unit,
     onReview: () -> Unit,
-    onReplay: () -> Unit,
-    onPlayAgain: () -> Unit,
-    onBack: () -> Unit,
+    onAnalyze: () -> Unit,
+    onNewGame: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp)
-            .background(bannerColor, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(message, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-            modifier = Modifier.weight(1f))
-        if (!replayMode) {
-            if (reviewInProgress) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp).padding(end = 4.dp),
-                    strokeWidth = 2.dp,
-                    color = Color(0xFFE8B84B)
-                )
-            } else {
-                TextButton(onClick = onReview) { Text("🔍 Review", color = Color(0xFFE8B84B), fontSize = 13.sp) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1E32),
+        titleContentColor = Color(0xFFE8B84B),
+        textContentColor = Color.White,
+        title = {
+            Text(
+                text = message,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        text = {
+            Text(
+                text = "Game over. What would you like to do?",
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onNewGame,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E6B2E))
+                ) {
+                    Text("New Game", fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (reviewInProgress) {
+                        OutlinedButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF555566))
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFFE8B84B)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Review", color = Color(0xFF888899), fontSize = 13.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onReview,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFFE8B84B))
+                        ) {
+                            Text("Review", color = Color(0xFFE8B84B), fontSize = 13.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onAnalyze,
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, Color(0xFF4A90D9))
+                    ) {
+                        Text("Analyze", color = Color(0xFF4A90D9), fontSize = 13.sp)
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("OK", color = Color(0xFF8888AA))
+                }
             }
-            TextButton(onClick = onReplay) { Text("↺ Replay", color = Color(0xFFE8B84B), fontSize = 13.sp) }
         }
-        TextButton(onClick = onPlayAgain) { Text("Play Again", color = Color(0xFF4CAF50), fontSize = 13.sp) }
-        TextButton(onClick = onBack) { Text("← Back", color = Color(0xFF8888AA), fontSize = 13.sp) }
-    }
+    )
 }
 
 // ── Replay navigation row ─────────────────────────────────────────────────────
