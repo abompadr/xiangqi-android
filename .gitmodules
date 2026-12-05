@@ -1,0 +1,3 @@
+[submodule "app/src/main/cpp/pikafish"]
+	path = app/src/main/cpp/pikafish
+	url = https://github.com/official-pikafish/Pikafish.git

@@ -6,5 +6,4 @@ github_secrets.txt
 local.properties
 app/.cxx/
 app/build/
-app/src/main/cpp/pikafish/
 app/src/main/assets/pikafish.nnue
