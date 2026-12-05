@@ -255,6 +255,8 @@ fun GameScreen(
         }
     }
 
+    } // end Scaffold
+
     // Rules dialog
     if (showRules) {
         RulesDialog(onDismiss = { showRules = false })
@@ -280,8 +282,6 @@ fun GameScreen(
             },
         )
     }
-
-    } // end Scaffold
 }
 
 // ── Timer bar ─────────────────────────────────────────────────────────────────
