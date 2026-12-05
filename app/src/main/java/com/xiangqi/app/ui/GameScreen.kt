@@ -83,9 +83,12 @@ fun GameScreen(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Reset dismissed flag whenever a new game starts
-    val isPlaying = state.status == GameStatus.PLAYING
-    LaunchedEffect(isPlaying) { if (isPlaying) gameOverDismissed = false }
+    // Reset dismissed flag only when a brand-new game board appears (move history cleared)
+    LaunchedEffect(state.completedMoveHistory) {
+        if (state.status == GameStatus.PLAYING && state.completedMoveHistory.isEmpty()) {
+            gameOverDismissed = false
+        }
+    }
 
     LaunchedEffect(profile) { vm.startGame(profile) }
 
@@ -262,7 +265,7 @@ fun GameScreen(
             onDismiss = { gameOverDismissed = true },
             onReview  = { gameOverDismissed = true; vm.reviewGame() },
             onAnalyze = { gameOverDismissed = true; vm.startReplay() },
-            onNewGame = { vm.playAgain() },
+            onNewGame = { gameOverDismissed = true; vm.playAgain() },
             onSave    = {
                 vm.saveGame(ctx)
                 scope.launch { snackbarHostState.showSnackbar("Game saved") }

@@ -222,14 +222,16 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             if (p == com.xiangqi.app.engine.Piece.GENERAL) redGeneral = true
             if (p == -com.xiangqi.app.engine.Piece.GENERAL) blackGeneral = true
         }
+        // Snapshot history when the game ends so startReplay() always has it
+        val history = s.board.moveHistory.toList()
         when {
-            !blackGeneral -> { _state.value = s.copy(status = GameStatus.RED_WIN);   timerJob?.cancel(); return }
-            !redGeneral   -> { _state.value = s.copy(status = GameStatus.BLACK_WIN); timerJob?.cancel(); return }
+            !blackGeneral -> { _state.value = s.copy(status = GameStatus.RED_WIN,   completedMoveHistory = history); timerJob?.cancel(); return }
+            !redGeneral   -> { _state.value = s.copy(status = GameStatus.BLACK_WIN, completedMoveHistory = history); timerJob?.cancel(); return }
         }
         // Checkmate: current side to move has no legal moves
         if (!s.board.hasAnyLegalMove()) {
             val winner = if (s.board.redToMove) GameStatus.BLACK_WIN else GameStatus.RED_WIN
-            _state.value = s.copy(status = winner)
+            _state.value = s.copy(status = winner, completedMoveHistory = history)
             timerJob?.cancel()
         }
     }
@@ -263,7 +265,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun reviewGame() {
         val s = _state.value
         if (s.reviewInProgress) return
-        val history = s.board.moveHistory.toList()
+        val history = s.completedMoveHistory
         Log.d("ReviewGame", "reviewGame() called, history size=${history.size}, playerIsRed=$playerIsRed")
         if (history.isEmpty()) {
             startReplayWithComments(emptyMap())
@@ -345,7 +347,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startReplayWithComments(comments: Map<Int, MoveReview>) {
-        val history = _state.value.board.moveHistory.toList()
+        val history = _state.value.completedMoveHistory
         val board = XiangqiBoard()
         _state.value = _state.value.copy(
             replayMode = true,
@@ -444,7 +446,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startReplay() {
-        val history = _state.value.board.moveHistory.toList()
+        val history = _state.value.completedMoveHistory
         val board = XiangqiBoard()
         _state.value = _state.value.copy(
             replayMode = true,
