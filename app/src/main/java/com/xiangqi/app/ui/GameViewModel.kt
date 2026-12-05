@@ -76,6 +76,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         _state.value = _state.value.copy(
             engineThinking = false,
+            reviewInProgress = false,
             status = GameStatus.ENGINE_ERROR,
             errorMessage = "${t.javaClass.simpleName}: ${t.message}"
         )
@@ -282,6 +283,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun analyzePlayerMoves(history: List<String>, isRed: Boolean): Map<Int, MoveReview> {
         return withContext(Dispatchers.IO) {
             val comments = mutableMapOf<Int, MoveReview>()
+            // Sync with engine to flush any leftover output from the last game move
+            engine.syncReady()
             engine.setSkillLevel(20)
 
             for (i in history.indices) {

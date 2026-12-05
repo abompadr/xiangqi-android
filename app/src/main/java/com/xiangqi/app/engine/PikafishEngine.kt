@@ -54,6 +54,11 @@ class PikafishEngine(context: Context) {
     suspend fun getBestMove(timeLimitMs: Int = 2000): String =
         getBestMoveResult(timeLimitMs).move
 
+    suspend fun syncReady() = withContext(Dispatchers.IO) {
+        send("isready")
+        waitFor("readyok")
+    }
+
     suspend fun getBestMoveResult(timeLimitMs: Int = 2000): EngineResult = withContext(Dispatchers.IO) {
         send("go movetime $timeLimitMs")
         var bestMove = ""
